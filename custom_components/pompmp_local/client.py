@@ -34,6 +34,10 @@ class ClientError(Exception):
     """The SSH request did not complete successfully."""
 
 
+class SSHConnectionError(ClientError):
+    """OpenSSH timed out or failed before returning a controller result."""
+
+
 class ResponseError(ClientError):
     """The response did not match the controller protocol."""
 
@@ -193,13 +197,15 @@ class Client:
                     raise ResponseError("Controller response exceeds maximum size")
                 returncode = await process.wait()
         except TimeoutError as err:
-            raise ClientError("Controller request timed out") from err
+            raise SSHConnectionError("Controller request timed out") from err
         finally:
             if process.returncode is None:
                 with suppress(ProcessLookupError):
                     process.kill()
                 await process.communicate()
 
+        if returncode == 255:
+            raise SSHConnectionError("Controller SSH request failed with exit status 255")
         if returncode != 0:
             raise ClientError(f"Controller SSH request failed with exit status {returncode}")
         return output

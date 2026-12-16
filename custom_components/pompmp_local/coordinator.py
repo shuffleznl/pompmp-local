@@ -12,10 +12,11 @@ from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
 from homeassistant.helpers.event import async_call_later
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
-from .client import Client, ClientError, ResponseError, Sample
+from .client import Client, ClientError, ResponseError, SSHConnectionError, Sample
 from .const import MAX_SAMPLE_AGE, MODES
 
 _LOGGER = logging.getLogger(__name__)
+MODE_READ_RETRY_DELAY = 1.0
 
 
 class ModeCoordinator(DataUpdateCoordinator[str]):
@@ -29,10 +30,18 @@ class ModeCoordinator(DataUpdateCoordinator[str]):
         self.client = client
         self._lock = asyncio.Lock()
 
+    async def _async_read_mode(self) -> str:
+        async with self._lock:
+            return await self.client.async_mode()
+
     async def _async_update_data(self) -> str:
         try:
-            async with self._lock:
-                return await self.client.async_mode()
+            try:
+                return await self._async_read_mode()
+            except SSHConnectionError:
+                # Let explicit mode commands acquire the lock between read attempts.
+                await asyncio.sleep(MODE_READ_RETRY_DELAY)
+                return await self._async_read_mode()
         except ClientError as err:
             raise UpdateFailed(str(err)) from err
 
