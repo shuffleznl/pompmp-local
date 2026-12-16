@@ -7,8 +7,9 @@ from pathlib import Path
 
 import probatio as vol
 
-from homeassistant.config_entries import ConfigFlow, ConfigFlowResult
+from homeassistant.config_entries import ConfigEntry, ConfigFlow, ConfigFlowResult, OptionsFlow
 from homeassistant.const import CONF_HOST, CONF_PORT, CONF_USERNAME
+from homeassistant.core import callback
 
 from .client import Client, ClientError, ConfigError, ResponseError
 from .const import (
@@ -21,6 +22,7 @@ from .const import (
     DEVICE_NAME,
     DOMAIN,
 )
+from .wifi_options import WifiOptionsFlow
 
 _SCHEMA = vol.Schema({
     vol.Required(CONF_HOST): str,
@@ -35,6 +37,12 @@ class PompMPConfigFlow(ConfigFlow, domain=DOMAIN):
     """Create the config entry from a verified read-only SSH connection."""
 
     VERSION = 1
+
+    @staticmethod
+    @callback
+    def async_get_options_flow(config_entry: ConfigEntry) -> OptionsFlow:
+        """Expose the controller's Wi-Fi settings in Configure."""
+        return WifiOptionsFlow()
 
     async def async_step_user(self, user_input: dict | None = None) -> ConfigFlowResult:
         """Configure the controller with the restricted key and host pin."""

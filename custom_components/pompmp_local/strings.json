@@ -26,6 +26,73 @@
       "already_configured": "A local Pomp MP controller is already configured."
     }
   },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Pi Wi-Fi settings",
+        "menu_options": {
+          "scan": "Scan for Wi-Fi networks",
+          "manual": "Enter a network manually"
+        }
+      },
+      "scan_empty": {
+        "title": "Wi-Fi networks",
+        "description": "The Pi did not return any compatible networks. Try scanning again or enter a network manually.",
+        "menu_options": {
+          "scan": "Scan again",
+          "manual": "Enter a network manually"
+        }
+      },
+      "choose": {
+        "title": "Connect to a Wi-Fi network",
+        "description": "The Pi tries the network and saves it only after Home Assistant reconnects through the pinned SSH connection. The Pi restores its previous settings if the trial cannot be confirmed.",
+        "data": {
+          "ssid": "Wi-Fi network",
+          "password": "Wi-Fi password",
+          "new_host": "New Pi hostname or IP address (optional)"
+        },
+        "data_description": {
+          "password": "Leave blank for an open network.",
+          "new_host": "Enter the expected new address if it will change. When left blank, Home Assistant uses the current address."
+        }
+      },
+      "manual": {
+        "title": "Enter Wi-Fi details",
+        "description": "Enter the exact network name. The Pi restores its previous settings if Home Assistant cannot confirm the trial through the pinned SSH connection.",
+        "data": {
+          "ssid": "Wi-Fi network name (SSID)",
+          "password": "Wi-Fi password",
+          "new_host": "New Pi hostname or IP address (optional)",
+          "hidden": "Hidden network"
+        },
+        "data_description": {
+          "password": "Leave blank for an open network.",
+          "new_host": "Enter the expected new address if it will change. When left blank, Home Assistant uses the current address."
+        }
+      }
+    },
+    "progress": {
+      "scanning": "Scanning for Wi-Fi networks on the Pi.",
+      "trying_network": "The Pi is trying the new Wi-Fi network. Home Assistant is waiting to verify the connection."
+    },
+    "error": {
+      "invalid_host": "Enter a valid hostname or IP address.",
+      "invalid_port": "Enter a port from 1 to 65535.",
+      "invalid_username": "Enter a valid SSH username.",
+      "invalid_path": "A configured SSH credential file is missing or unreadable.",
+      "insecure_permissions": "The configured SSH credential file permissions are too open.",
+      "invalid_ssid": "Enter a network name of 1–32 printable UTF-8 bytes.",
+      "invalid_wifi_password": "Enter an 8–63 byte Wi-Fi password or a 64-digit hexadecimal key. Leave blank for an open network.",
+      "invalid_hidden": "Choose whether the network is hidden.",
+      "wifi_password_mismatch": "Enter a password for a secured network. Leave it blank for an open network."
+    },
+    "abort": {
+      "wifi_connected": "The new Wi-Fi connection is confirmed.",
+      "wifi_rolled_back": "The Pi restored its previous Wi-Fi settings.",
+      "wifi_stage_failed": "The Pi did not start the Wi-Fi trial.",
+      "wifi_trial_unconfirmed": "Home Assistant could not confirm the Wi-Fi trial. The Pi automatically restores the previous Wi-Fi settings if the trial is still pending."
+    }
+  },
   "entity": {
     "sensor": {
       "electric_power": {"name": "Electric power"},
@@ -39,12 +106,18 @@
       "compressor_frequency": {"name": "Compressor frequency"},
       "heating_supply_target": {"name": "Heating supply target"},
       "cooling_supply_target": {"name": "Cooling supply target"},
-      "reported_mode": {"name": "Reported mode"}
+      "reported_mode": {"name": "Reported mode"},
+      "wifi_interface": {"name": "Wi-Fi interface"},
+      "wifi_ssid": {"name": "Wi-Fi network"},
+      "wifi_ip": {"name": "Wi-Fi IP address"},
+      "wifi_mac": {"name": "Wi-Fi MAC address"},
+      "wifi_signal": {"name": "Wi-Fi signal strength"}
     },
     "binary_sensor": {
       "enabled": {"name": "Space conditioning enabled"},
       "defrost_active": {"name": "Defrost active"},
-      "fault_active": {"name": "Fault active"}
+      "fault_active": {"name": "Fault active"},
+      "wifi_available": {"name": "Wi-Fi control available"}
     },
     "select": {
       "mode": {"name": "Mode"}

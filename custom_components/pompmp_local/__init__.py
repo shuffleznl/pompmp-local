@@ -13,6 +13,7 @@ from homeassistant.exceptions import ConfigEntryError
 
 from .client import Client, ConfigError
 from .coordinator import ModeCoordinator, TelemetryCoordinator
+from .network import NetworkCoordinator
 
 PLATFORMS = (Platform.SENSOR, Platform.BINARY_SENSOR, Platform.SELECT)
 
@@ -23,6 +24,7 @@ class RuntimeData:
 
     mode: ModeCoordinator
     telemetry: TelemetryCoordinator
+    network: NetworkCoordinator
 
 
 PompMPConfigEntry = ConfigEntry[RuntimeData]
@@ -34,15 +36,18 @@ async def async_setup_entry(hass: HomeAssistant, entry: PompMPConfigEntry) -> bo
         client = await hass.async_add_executor_job(
             Client.from_config, Path(hass.config.path()), entry.data["host"], entry.data["port"],
             entry.data["username"], entry.data["private_key"], entry.data["known_hosts"],
+            entry.data.get("host_key_alias"),
         )
     except ConfigError as err:
         raise ConfigEntryError(f"Invalid Pomp MP setting ({err.field}): {err.reason}") from err
 
     data = entry.runtime_data = RuntimeData(
         ModeCoordinator(hass, entry, client), TelemetryCoordinator(hass, entry, client),
+        NetworkCoordinator(hass, entry, client),
     )
     await asyncio.gather(data.mode.async_refresh(), data.telemetry.async_refresh())
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    entry.async_create_background_task(hass, data.network.async_refresh(), "Pomp MP network diagnostics")
     return True
 
 

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from ipaddress import ip_address
 import json
 import math
@@ -25,9 +25,18 @@ from .const import (
 SSH_EXECUTABLE = "/usr/bin/ssh"
 READ_TIMEOUT = 10
 MODE_TIMEOUT = 60
+WIFI_SCAN_TIMEOUT = 20
+WIFI_STAGE_TIMEOUT = 20
+MAX_INPUT = 512
 MAX_OUTPUT = 65_536
 _DNS_LABEL = re.compile(r"[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?")
 _USERNAME = re.compile(r"[A-Za-z_][A-Za-z0-9_.-]{0,31}")
+_MAC = re.compile(r"(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}")
+_TOKEN = re.compile(r"[0-9a-f]{32}")
+_PSK = re.compile(r"[0-9a-fA-F]{64}")
+_WIFI_WRITES = ("wifi-stage", "wifi-confirm", "wifi-cancel")
+_COMMANDS = ("status", "telemetry", "network", "wifi-scan", *MODES, *_WIFI_WRITES)
+CONF_HOST_KEY_ALIAS = "host_key_alias"
 
 
 class ClientError(Exception):
@@ -49,6 +58,35 @@ class ConfigError(ValueError):
         super().__init__(reason)
         self.field = field
         self.reason = reason
+
+
+@dataclass(frozen=True)
+class NetworkStatus:
+    """Current status of the Pi's Wi-Fi interface."""
+
+    interface: str
+    ssid: str | None
+    ip: str | None
+    mac: str | None
+    signal_dbm: int | None
+    wifi_available: bool
+
+
+@dataclass(frozen=True)
+class WifiNetwork:
+    """A scanned access point advertised by its network name."""
+
+    ssid: str
+    signal_dbm: int
+    security: str
+
+
+@dataclass(frozen=True)
+class WifiTrial:
+    """A pending network change with automatic rollback."""
+
+    token: str = field(repr=False)
+    rollback_seconds: int
 
 
 @dataclass(frozen=True)
@@ -84,6 +122,8 @@ def _storage_file(storage: Path, raw: str, field: str, *, forbidden_mode: int) -
 
 
 def _host_value(raw: str) -> str:
+    if not isinstance(raw, str):
+        raise ConfigError("host", "invalid_host")
     host = raw.strip()
     if not host or any(c in "/\\@[]" or c.isspace() or not c.isprintable() for c in host):
         raise ConfigError("host", "invalid_host")
@@ -93,6 +133,50 @@ def _host_value(raw: str) -> str:
         if len(host) > 254 or not all(_DNS_LABEL.fullmatch(label) for label in host.removesuffix(".").split(".")):
             raise ConfigError("host", "invalid_host") from None
     return host
+
+
+def _host_key_alias(raw: str | None, port: int) -> str | None:
+    if raw is None:
+        return None
+    if not isinstance(raw, str):
+        raise ConfigError("host", "invalid_host")
+    if port == 22:
+        return _host_value(raw)
+    suffix = f"]:{port}"
+    if not raw.startswith("[") or not raw.endswith(suffix):
+        raise ConfigError("host", "invalid_host")
+    return f"[{_host_value(raw[1:-len(suffix)])}]:{port}"
+
+
+def _printable_utf8_length(value: object, minimum: int, maximum: int) -> bool:
+    if not isinstance(value, str) or not value.isprintable():
+        return False
+    try:
+        return minimum <= len(value.encode("utf-8")) <= maximum
+    except UnicodeError:
+        return False
+
+
+def validate_wifi_credentials(ssid: str, password: str, hidden: bool) -> None:
+    """Validate byte lengths without changing the Wi-Fi credentials."""
+    if not _printable_utf8_length(ssid, 1, 32):
+        raise ConfigError("ssid", "invalid_ssid")
+    if not isinstance(password, str) or (
+        password and not _printable_utf8_length(password, 8, 63) and not _PSK.fullmatch(password)
+    ):
+        raise ConfigError("password", "invalid_wifi_password")
+    if type(hidden) is not bool:
+        raise ConfigError("hidden", "invalid_hidden")
+
+
+def _json_object(output: bytes, kind: str) -> dict:
+    try:
+        document = json.loads(output)
+    except (UnicodeError, ValueError, RecursionError) as err:
+        raise ResponseError(f"Invalid {kind} JSON") from err
+    if not isinstance(document, dict) or type(document.get("schema")) is not int or document["schema"] != 1:
+        raise ResponseError(f"Unsupported {kind} schema")
+    return document
 
 
 def _finite(value: object) -> bool:
@@ -106,12 +190,8 @@ def _finite(value: object) -> bool:
 
 def parse_telemetry(output: bytes, now: float) -> dict[str, Sample]:
     """Validate the schema and retain independently valid fields."""
-    try:
-        document = json.loads(output)
-    except (UnicodeError, ValueError, RecursionError) as err:
-        raise ResponseError("Invalid telemetry JSON") from err
-    if (not isinstance(document, dict) or type(document.get("schema")) is not int
-            or document["schema"] != 1 or not isinstance(document.get("values"), dict)):
+    document = _json_object(output, "telemetry")
+    if not isinstance(document.get("values"), dict):
         raise ResponseError("Unsupported telemetry schema")
 
     samples = {}
@@ -144,11 +224,12 @@ class Client:
     username: str
     private_key: Path
     known_hosts: Path
+    host_key_alias: str | None = None
 
     @classmethod
     def from_config(
         cls, storage: Path, host: str, port: int, username: str,
-        private_key: str, known_hosts: str,
+        private_key: str, known_hosts: str, host_key_alias: str | None = None,
     ) -> Client:
         """Validate endpoint and credentials in the executor."""
         host = _host_value(host)
@@ -162,32 +243,60 @@ class Client:
         pins = _storage_file(storage, known_hosts, "known_hosts", forbidden_mode=0o022)
         if pins == identity:
             raise ConfigError("known_hosts", "invalid_path")
-        return cls(host, port, username, identity, pins)
+        return cls(host, port, username, identity, pins, _host_key_alias(host_key_alias, port))
 
-    def _argv(self, command: str) -> tuple[str, ...]:
-        if command not in ("status", "telemetry", *MODES):
+    def for_host(self, host: str) -> Client:
+        """Change the locator while keeping the original pinned SSH identity."""
+        host = _host_value(host)
+        if host == self.host:
+            return self
+        original = self.host.lower()
+        alias = self.host_key_alias or (original if self.port == 22 else f"[{original}]:{self.port}")
+        return replace(self, host=host, host_key_alias=alias)
+
+    def _argv(self, command: str, *, has_input: bool = False) -> tuple[str, ...]:
+        if command not in _COMMANDS or (command in _WIFI_WRITES) != has_input:
             raise ValueError("Unsupported controller command")
+        alias = ("-o", f"HostKeyAlias={self.host_key_alias}") if self.host_key_alias else ()
         return (
-            SSH_EXECUTABLE, "-F", "/dev/null", "-n", "-T",
+            SSH_EXECUTABLE, "-F", "/dev/null", *(() if has_input else ("-n",)), "-T",
             "-p", str(self.port), "-l", self.username, "-i", str(self.private_key),
             "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none",
             "-o", "PreferredAuthentications=publickey", "-o", "StrictHostKeyChecking=yes",
             "-o", f'UserKnownHostsFile="{self.known_hosts}"', "-o", "GlobalKnownHostsFile=/dev/null",
             "-o", "UpdateHostKeys=no", "-o", "VerifyHostKeyDNS=no", "-o", "ClearAllForwardings=yes",
-            "-o", "ConnectTimeout=5", "-o", "ConnectionAttempts=1", "--", self.host, command,
+            "-o", "ConnectTimeout=5", "-o", "ConnectionAttempts=1", *alias, "--", self.host, command,
         )
 
-    async def _run(self, command: str) -> bytes:
+    async def _run(self, command: str, *, input: bytes | None = None) -> bytes:
+        if input is not None and len(input) > MAX_INPUT:
+            raise ValueError("Controller request exceeds maximum size")
+        timeout = READ_TIMEOUT
+        if command in MODES:
+            timeout = MODE_TIMEOUT
+        elif command == "wifi-scan":
+            timeout = WIFI_SCAN_TIMEOUT
+        elif command == "wifi-stage":
+            timeout = WIFI_STAGE_TIMEOUT
         try:
             process = await asyncio.create_subprocess_exec(
-                *self._argv(command), stdin=asyncio.subprocess.DEVNULL,
+                *self._argv(command, has_input=input is not None),
+                stdin=asyncio.subprocess.PIPE if input is not None else asyncio.subprocess.DEVNULL,
                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
             )
         except OSError as err:
             raise ClientError("Unable to start OpenSSH") from err
 
         try:
-            async with asyncio.timeout(MODE_TIMEOUT if command in MODES else READ_TIMEOUT):
+            async with asyncio.timeout(timeout):
+                if input is not None:
+                    assert process.stdin is not None
+                    try:
+                        with suppress(BrokenPipeError, ConnectionResetError):
+                            process.stdin.write(input)
+                            await process.stdin.drain()
+                    finally:
+                        process.stdin.close()
                 assert process.stdout is not None
                 try:
                     await process.stdout.readexactly(MAX_OUTPUT + 1)
@@ -222,3 +331,64 @@ class Client:
     async def async_telemetry(self) -> dict[str, Sample]:
         """Read measurements without initiating new Modbus traffic."""
         return parse_telemetry(await self._run("telemetry"), time.time())
+
+    async def async_network(self) -> NetworkStatus:
+        """Read network diagnostics from the original controller."""
+        data = _json_object(await self._run("network"), "network")
+        interface, ssid, ip = data.get("interface"), data.get("ssid"), data.get("ip")
+        mac, signal, available = data.get("mac"), data.get("signal_dbm"), data.get("wifi_available")
+        if (interface != "wlan0" or type(available) is not bool
+                or (ssid is not None and not _printable_utf8_length(ssid, 1, 32))
+                or (mac is not None and (not isinstance(mac, str) or not _MAC.fullmatch(mac)))
+                or (signal is not None and type(signal) is not int)):
+            raise ResponseError("Invalid network status")
+        if ip is not None:
+            try:
+                if not isinstance(ip, str):
+                    raise ValueError
+                ip_address(ip)
+            except ValueError:
+                raise ResponseError("Invalid network address") from None
+        return NetworkStatus(interface, ssid, ip, mac, signal, available)
+
+    async def async_wifi_scan(self) -> list[WifiNetwork]:
+        """Read the Wi-Fi scan list without changing the active network."""
+        data = _json_object(await self._run("wifi-scan"), "Wi-Fi scan")
+        if not isinstance(data.get("networks"), list):
+            raise ResponseError("Invalid Wi-Fi scan list")
+        networks = []
+        for item in data["networks"]:
+            if not isinstance(item, dict):
+                continue
+            ssid, signal, security = item.get("ssid"), item.get("signal_dbm"), item.get("security")
+            if _printable_utf8_length(ssid, 1, 32) and type(signal) is int and isinstance(security, str):
+                networks.append(WifiNetwork(ssid, signal, security))
+        return networks
+
+    async def async_wifi_stage(self, ssid: str, password: str, hidden: bool) -> WifiTrial:
+        """Send credentials once over SSH stdin and return the trial token."""
+        validate_wifi_credentials(ssid, password, hidden)
+        payload = json.dumps({"ssid": ssid, "password": password, "hidden": hidden}, ensure_ascii=False).encode()
+        data = _json_object(await self._run("wifi-stage", input=payload), "Wi-Fi trial")
+        token, seconds = data.get("token"), data.get("rollback_seconds")
+        if not isinstance(token, str) or not _TOKEN.fullmatch(token) or type(seconds) is not int or not 1 <= seconds <= 300:
+            raise ResponseError("Invalid Wi-Fi trial response")
+        return WifiTrial(token, seconds)
+
+    async def _wifi_trial_action(self, command: str, token: str) -> str:
+        if not isinstance(token, str) or not _TOKEN.fullmatch(token):
+            raise ValueError("Invalid Wi-Fi trial token")
+        payload = json.dumps({"token": token}).encode()
+        data = _json_object(await self._run(command, input=payload), "Wi-Fi trial result")
+        status = data.get("status")
+        if status not in ("pending", "confirmed", "rolled_back"):
+            raise ResponseError("Invalid Wi-Fi trial status")
+        return status
+
+    async def async_wifi_confirm(self, token: str) -> str:
+        """Confirm a reachable network trial or read its pending status."""
+        return await self._wifi_trial_action("wifi-confirm", token)
+
+    async def async_wifi_cancel(self, token: str) -> str:
+        """Cancel an unconfirmed trial without changing a confirmed network."""
+        return await self._wifi_trial_action("wifi-cancel", token)

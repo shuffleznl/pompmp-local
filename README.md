@@ -16,6 +16,14 @@ Pomp MP Local exposes telemetry and Heat, Cool and Off for a DeWarmte Pomp MP us
 
 [![Open in Home Assistant Marketplace](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=shuffleznl&repository=pompmp-local&category=integration)
 
+## Pi Wi-Fi
+
+On a Pi that uses `wpa_supplicant` and `dhcpcd` on `wlan0`, run `sudo sh home-assistant/install-pi-network.sh` after installing the main bridge. This adds the restricted network commands. It leaves the current Wi-Fi profile in place. Home Assistant shows the Wi-Fi interface, SSID, IP, MAC, and signal strength in dBm as diagnostic entities.
+
+Use **Configure** on the Pomp MP Local integration to scan or enter an SSID manually. Manual entry can mark a network as hidden. The flow supports open and WPA/WPA2-Personal networks. Enter the Wi-Fi password in the masked field. Home Assistant sends it over the pinned SSH connection and does not store it in the integration configuration.
+
+The Pi tries the new network and saves it only after Home Assistant reconnects to the Pi and confirms the trial. If the configured Pi address will change, enter the new address or hostname in the flow so Home Assistant can confirm using the existing host-key pin. Without confirmation the Pi restores its previous saved profile. The network must remain reachable from the Home Assistant source address authorized for the restricted SSH key.
+
 ## Data and controls
 
 - Unit 251 provides pump temperatures, compressor frequency, operating mode, enable, defrost, faults and separate heat/cool targets.

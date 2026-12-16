@@ -1,13 +1,25 @@
-"""Measured Pomp MP telemetry sensors."""
+"""Measured Pomp MP telemetry and Wi-Fi diagnostic sensors."""
 
-from homeassistant.components.sensor import SensorDeviceClass, SensorEntity, SensorEntityDescription, SensorStateClass
-from homeassistant.const import UnitOfEnergy, UnitOfFrequency, UnitOfPower, UnitOfTemperature, UnitOfVolumeFlowRate
+from homeassistant.components.sensor import (
+    SensorDeviceClass,
+    SensorEntity,
+    SensorEntityDescription,
+    SensorStateClass,
+)
+from homeassistant.const import (
+    SIGNAL_STRENGTH_DECIBELS_MILLIWATT,
+    UnitOfEnergy,
+    UnitOfFrequency,
+    UnitOfPower,
+    UnitOfTemperature,
+    UnitOfVolumeFlowRate,
+)
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from . import PompMPConfigEntry
 from .const import REPORTED_MODES
-from .entity import TelemetryEntity
+from .entity import NetworkEntity, TelemetryEntity
 
 
 def _description(key, device, unit, state=SensorStateClass.MEASUREMENT):
@@ -32,12 +44,26 @@ SENSORS = (
     _description("cooling_supply_target", SensorDeviceClass.TEMPERATURE, UnitOfTemperature.CELSIUS),
 )
 
+NETWORK_SENSORS = (
+    ("interface", SensorEntityDescription(key="wifi_interface")),
+    ("ssid", SensorEntityDescription(key="wifi_ssid")),
+    ("ip", SensorEntityDescription(key="wifi_ip")),
+    ("mac", SensorEntityDescription(key="wifi_mac")),
+    ("signal_dbm", _description(
+        "wifi_signal", SensorDeviceClass.SIGNAL_STRENGTH, SIGNAL_STRENGTH_DECIBELS_MILLIWATT,
+    )),
+)
+
 
 async def async_setup_entry(
     hass: HomeAssistant, entry: PompMPConfigEntry, async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
     """Add sensors even while the passive capture is still collecting samples."""
-    async_add_entities([*(PompMPSensor(entry, description) for description in SENSORS), ReportedModeSensor(entry)])
+    async_add_entities([
+        *(PompMPSensor(entry, description) for description in SENSORS),
+        ReportedModeSensor(entry),
+        *(PompMPNetworkSensor(entry, field, description) for field, description in NETWORK_SENSORS),
+    ])
 
 
 class PompMPSensor(TelemetryEntity, SensorEntity):
@@ -67,3 +93,17 @@ class ReportedModeSensor(TelemetryEntity, SensorEntity):
     def native_value(self) -> str | None:
         value = self.sample
         return REPORTED_MODES[value.value] if value is not None else None
+
+
+class PompMPNetworkSensor(NetworkEntity, SensorEntity):
+    """One current Wi-Fi interface reading."""
+
+    def __init__(self, entry: PompMPConfigEntry, field: str, description: SensorEntityDescription) -> None:
+        super().__init__(entry, "sensor", description.key)
+        self.entity_description = description
+        self._field = field
+
+    @property
+    def native_value(self) -> str | int | None:
+        snapshot = self.network_status
+        return getattr(snapshot, self._field) if snapshot is not None else None
