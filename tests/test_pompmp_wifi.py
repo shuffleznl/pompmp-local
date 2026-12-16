@@ -97,6 +97,19 @@ class WifiTrialTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("short", repr(password.description))
         self.assertEqual(result["errors"], {"password": "invalid_wifi_password"})
 
+    async def test_empty_scan_continuation_shows_network_selection(self):
+        self.flow._scan = AsyncMock(return_value=[client.WifiNetwork("example", -65, "wpa2-personal")])
+        with patch.object(self.flow, "async_show_progress"):
+            await self.flow.async_step_scan()
+        await self.flow._scan_task
+        progress = await self.flow.async_step_scan()
+        self.assertEqual(progress["type"], "progress_done")
+        self.assertEqual(progress["step_id"], "choose")
+        form = await self.flow.async_step_choose({})
+        self.assertEqual(form["type"], "form")
+        self.assertEqual(form["step_id"], "choose")
+        self.original.async_wifi_stage.assert_not_awaited()
+
     async def test_only_confirmed_pinned_target_updates_locator(self):
         self.new.async_wifi_confirm.side_effect = [client.SSHConnectionError(), "pending", "confirmed"]
         with patch.multiple(wifi_options, _SWITCH_DELAY=0, _CONFIRM_INTERVAL=0):

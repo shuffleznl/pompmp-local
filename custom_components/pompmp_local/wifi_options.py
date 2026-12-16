@@ -110,7 +110,8 @@ class WifiOptionsFlow(OptionsFlow):
         if self._trial_task is not None:
             return await self.async_step_trial()
         errors: dict[str, str] = {}
-        if user_input is not None:
+        # Home Assistant can advance from scan progress with an empty payload.
+        if user_input is not None and _SSID in user_input:
             try:
                 ssid, password = user_input[_SSID], user_input.get(CONF_PASSWORD, "")
                 hidden = user_input.get(_HIDDEN, False)
