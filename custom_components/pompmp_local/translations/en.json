@@ -1,0 +1,57 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Connect to the original Pomp MP controller",
+        "description": "Use the restricted SSH key and pinned known-hosts file in the Home Assistant configuration directory.",
+        "data": {
+          "host": "Pi hostname or IP address",
+          "port": "SSH port",
+          "username": "SSH username",
+          "private_key": "SSH private key path",
+          "known_hosts": "Pinned known-hosts file path"
+        }
+      }
+    },
+    "error": {
+      "invalid_host": "Enter a valid hostname or IP address.",
+      "invalid_port": "Enter a port from 1 to 65535.",
+      "invalid_username": "Enter a valid SSH username.",
+      "invalid_path": "Use a readable, nonempty file inside the Home Assistant configuration directory.",
+      "insecure_permissions": "Use a private key with owner-only permissions and a known-hosts file writable only by its owner.",
+      "cannot_connect": "Could not reach the controller using the configured SSH key and host pin.",
+      "invalid_response": "The controller did not return a valid mode or telemetry response."
+    },
+    "abort": {
+      "already_configured": "A local Pomp MP controller is already configured."
+    }
+  },
+  "entity": {
+    "sensor": {
+      "electric_power": {"name": "Electric power"},
+      "electric_energy": {"name": "Electric energy"},
+      "thermal_power": {"name": "Thermal power"},
+      "thermal_energy": {"name": "Thermal energy"},
+      "flow": {"name": "Water flow"},
+      "supply_temperature": {"name": "Supply temperature"},
+      "return_temperature": {"name": "Return temperature"},
+      "outdoor_temperature": {"name": "Outdoor temperature"},
+      "compressor_frequency": {"name": "Compressor frequency"},
+      "heating_supply_target": {"name": "Heating supply target"},
+      "cooling_supply_target": {"name": "Cooling supply target"},
+      "reported_mode": {"name": "Reported mode"}
+    },
+    "binary_sensor": {
+      "enabled": {"name": "Space conditioning enabled"},
+      "defrost_active": {"name": "Defrost active"},
+      "fault_active": {"name": "Fault active"}
+    },
+    "select": {
+      "mode": {"name": "Mode"}
+    }
+  },
+  "exceptions": {
+    "invalid_mode": {"message": "Select Heat, Cool or Off."},
+    "mode_not_confirmed": {"message": "The original controller did not confirm {mode}."}
+  }
+}

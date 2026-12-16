@@ -1,0 +1,51 @@
+"""Home Assistant integration for the original Pomp MP controller."""
+
+from __future__ import annotations
+
+import asyncio
+from dataclasses import dataclass
+from pathlib import Path
+
+from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import Platform
+from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import ConfigEntryError
+
+from .client import Client, ConfigError
+from .coordinator import ModeCoordinator, TelemetryCoordinator
+
+PLATFORMS = (Platform.SENSOR, Platform.BINARY_SENSOR, Platform.SELECT)
+
+
+@dataclass
+class RuntimeData:
+    """Polling state for this config entry."""
+
+    mode: ModeCoordinator
+    telemetry: TelemetryCoordinator
+
+
+PompMPConfigEntry = ConfigEntry[RuntimeData]
+
+
+async def async_setup_entry(hass: HomeAssistant, entry: PompMPConfigEntry) -> bool:
+    """Set up polling without writing anything to the controller."""
+    try:
+        client = await hass.async_add_executor_job(
+            Client.from_config, Path(hass.config.path()), entry.data["host"], entry.data["port"],
+            entry.data["username"], entry.data["private_key"], entry.data["known_hosts"],
+        )
+    except ConfigError as err:
+        raise ConfigEntryError(f"Invalid Pomp MP setting ({err.field}): {err.reason}") from err
+
+    data = entry.runtime_data = RuntimeData(
+        ModeCoordinator(hass, entry, client), TelemetryCoordinator(hass, entry, client),
+    )
+    await asyncio.gather(data.mode.async_refresh(), data.telemetry.async_refresh())
+    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    return True
+
+
+async def async_unload_entry(hass: HomeAssistant, entry: PompMPConfigEntry) -> bool:
+    """Unload this config entry and stop the coordinators."""
+    return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)

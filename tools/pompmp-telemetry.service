@@ -1,0 +1,29 @@
+[Unit]
+Description=Passive Pomp MP telemetry from the vendor controller's USB traffic
+After=systemd-modules-load.service
+
+[Service]
+Type=simple
+User=root
+Group=pompmp-ha
+RuntimeDirectory=pompmp-telemetry
+RuntimeDirectoryMode=0750
+ExecStart=/usr/bin/python3 -I /usr/local/libexec/pompmp-ha/telemetry-capture.py
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=5s
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX
+DevicePolicy=closed
+DeviceAllow=char-usbmon r
+UMask=0027
+
+[Install]
+WantedBy=multi-user.target
