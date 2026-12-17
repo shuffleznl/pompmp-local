@@ -121,10 +121,16 @@
     },
     "select": {
       "mode": {"name": "Mode"}
+    },
+    "number": {
+      "heating_temperature": {"name": "Heating water setpoint"}
     }
   },
   "exceptions": {
     "invalid_mode": {"message": "Select Heat, Cool or Off."},
-    "mode_not_confirmed": {"message": "The original controller did not confirm {mode}."}
+    "mode_not_confirmed": {"message": "The original controller did not confirm {mode}."},
+    "invalid_heating_temperature": {"message": "Enter a whole number of degrees within the allowed range."},
+    "heating_temperature_unavailable": {"message": "The fixed heating-water setting is currently unavailable."},
+    "heating_temperature_not_confirmed": {"message": "The original controller did not confirm the requested heating-water setting. Check the current setting before retrying."}
   }
 }

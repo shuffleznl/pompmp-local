@@ -13,9 +13,10 @@ from homeassistant.exceptions import ConfigEntryError
 
 from .client import Client, ConfigError
 from .coordinator import ModeCoordinator, TelemetryCoordinator
+from .heating import HeatingCoordinator
 from .network import NetworkCoordinator
 
-PLATFORMS = (Platform.SENSOR, Platform.BINARY_SENSOR, Platform.SELECT)
+PLATFORMS = (Platform.SENSOR, Platform.BINARY_SENSOR, Platform.SELECT, Platform.NUMBER)
 
 
 @dataclass
@@ -25,6 +26,7 @@ class RuntimeData:
     mode: ModeCoordinator
     telemetry: TelemetryCoordinator
     network: NetworkCoordinator
+    heating: HeatingCoordinator
 
 
 PompMPConfigEntry = ConfigEntry[RuntimeData]
@@ -43,11 +45,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: PompMPConfigEntry) -> bo
 
     data = entry.runtime_data = RuntimeData(
         ModeCoordinator(hass, entry, client), TelemetryCoordinator(hass, entry, client),
-        NetworkCoordinator(hass, entry, client),
+        NetworkCoordinator(hass, entry, client), HeatingCoordinator(hass, entry, client),
     )
     await asyncio.gather(data.mode.async_refresh(), data.telemetry.async_refresh())
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     entry.async_create_background_task(hass, data.network.async_refresh(), "Pomp MP network diagnostics")
+    entry.async_create_background_task(hass, data.heating.async_refresh(), "Pomp MP heating setpoint")
     return True
 
 

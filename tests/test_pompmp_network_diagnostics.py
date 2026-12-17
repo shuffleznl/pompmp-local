@@ -35,6 +35,7 @@ class NetworkDiagnosticTests(unittest.IsolatedAsyncioTestCase):
         endpoint = Mock()
         mode = SimpleNamespace(async_refresh=AsyncMock())
         telemetry = SimpleNamespace(async_refresh=AsyncMock())
+        heating = SimpleNamespace(async_refresh=AsyncMock())
         network_started = asyncio.Event()
 
         async def poll():
@@ -69,6 +70,7 @@ class NetworkDiagnosticTests(unittest.IsolatedAsyncioTestCase):
             patch.object(pompmp_local, "ModeCoordinator", return_value=mode),
             patch.object(pompmp_local, "TelemetryCoordinator", return_value=telemetry),
             patch.object(pompmp_local, "NetworkCoordinator", return_value=network),
+            patch.object(pompmp_local, "HeatingCoordinator", return_value=heating),
         ):
             try:
                 self.assertTrue(await asyncio.wait_for(pompmp_local.async_setup_entry(hass, entry), 1))
@@ -80,6 +82,7 @@ class NetworkDiagnosticTests(unittest.IsolatedAsyncioTestCase):
 
         mode.async_refresh.assert_awaited_once_with()
         telemetry.async_refresh.assert_awaited_once_with()
+        heating.async_refresh.assert_awaited_once_with()
         hass.config_entries.async_forward_entry_setups.assert_awaited_once_with(entry, pompmp_local.PLATFORMS)
         hass.async_add_executor_job.assert_awaited_once_with(
             client.Client.from_config, Path("test-config"), "controller.example", 22,

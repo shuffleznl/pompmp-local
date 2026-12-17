@@ -1,4 +1,4 @@
-"""Read and set the original controller's Heat, Cool and Off settings."""
+"""Read and change the original controller's mode and flat heating target."""
 
 import ast
 from contextlib import contextmanager, ExitStack
@@ -28,7 +28,24 @@ _OFF = "force_everything_off"
 _COOLING = "cooling_activated"
 _CONFLICTS = ("force_heat_demand", "force_cool_demand", "cooling_schedule_used")
 _FIELDS = {_SEASON, _OFF, _COOLING, *_CONFLICTS}
+_MODE_FIELDS = {name: ((str,) if name == _SEASON else (bool,)) for name in _FIELDS}
 _SEASONS = {"Heat": "winter", "Cool": "summer"}
+_WARM_SUPPLY = "startpoint_supplytemperature"
+_COLD_SUPPLY = "endpoint_supplytemperature"
+_WARM_OUTDOOR = "startpoint_outdoortemperature"
+_COLD_OUTDOOR = "endpoint_outdoortemperature"
+_SMART = "use_smart_correction"
+_DHW_CORRECTION = "pompT_correction"
+_SUPPLY_CAP = "maximum_setpoint_supply_system"
+_HEATING_FIELDS = {
+    **_MODE_FIELDS,
+    **{name: (int, float) for name in (
+        _WARM_SUPPLY, _COLD_SUPPLY, _WARM_OUTDOOR, _COLD_OUTDOOR, _DHW_CORRECTION, _SUPPLY_CAP,
+    )},
+    _SMART: (bool,),
+}
+MIN_HEATING_TEMPERATURE = 20
+MAX_HEATING_TEMPERATURE = 30
 _POLL_SECONDS = 0.1
 _WINDOWS_LOCK = Lock()
 
@@ -64,7 +81,7 @@ def _read(path):
         raise ModeError(f"Cannot read {path.name}: {error.strerror or error.__class__.__name__}") from error
 
 
-def _settings(file):
+def _settings(file, fields=_MODE_FIELDS):
     try:
         statements = ast.parse(file.contents).body
     except (SyntaxError, UnicodeError) as error:
@@ -75,16 +92,18 @@ def _settings(file):
         if (isinstance(statement, ast.Assign) and len(statement.targets) == 1
                 and isinstance(statement.targets[0], ast.Name)):
             name = statement.targets[0].id
-            if name in _FIELDS:
+            if name in fields:
                 literal = statement.value
-                expected_type = str if name == _SEASON else bool
-                if (name in values or not isinstance(literal, ast.Constant)
-                        or type(literal.value) is not expected_type):
+                try:
+                    value = ast.literal_eval(literal) if isinstance(literal, (ast.Constant, ast.UnaryOp)) else None
+                except (ValueError, TypeError):
+                    value = None
+                if name in values or type(value) not in fields[name]:
                     raise ModeError(f"Unrecognized {name} assignment in {file.path.name}")
-                values[name] = literal.value
+                values[name] = value
                 locations[name] = literal
                 continue
-        if any(isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store) and node.id in _FIELDS
+        if any(isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store) and node.id in fields
                for node in ast.walk(statement)):
             raise ModeError(f"Unsupported mode assignment in {file.path.name}")
     return values, locations
@@ -108,12 +127,12 @@ def _reload_pending(flag, *, allow_empty=False):
     raise ModeError("Unrecognized controller settings reload flag")
 
 
-def _runtime(home):
+def _runtime(home, fields=_MODE_FIELDS):
     marker = _read(home / "reload_settings.txt")
     if _reload_pending(marker):
         raise ModeError("The controller already has a settings reload pending")
     file = _read(home / "Monobloc" / "runtime_settings.py")
-    values, _ = _settings(file)
+    values, _ = _settings(file, fields)
     _validate_effective(values)
     if not marker.unchanged():
         raise ModeError("The controller settings reload changed during readback")
@@ -234,19 +253,48 @@ def _ensure_new_import_timestamp(staged, old):
         os.utime(staged, None)
 
 
-def _wait_for_readback(home, mode, expected, wait_seconds):
+def _wait_for_readback(home, label, expected, wait_seconds, fields=_MODE_FIELDS):
     deadline = time.monotonic() + wait_seconds
     while True:
         flag = _read(home / "reload_settings.txt")
         if not _reload_pending(flag, allow_empty=True):
-            _, _, actual = _runtime(home)
-            if all(actual[key] == value for key, value in expected.items()):
-                return mode
-            raise ModeError(f"The controller reloaded without confirming {mode}")
+            _, _, actual = _runtime(home, fields)
+            if all(actual.get(key) == value for key, value in expected.items()):
+                return actual
+            raise ModeError(f"The controller reloaded without confirming {label}")
         remaining = deadline - time.monotonic()
         if remaining <= 0:
-            raise ModeError(f"Timed out waiting for the controller to confirm {mode}; reload is pending")
+            raise ModeError(f"Timed out waiting for the controller to confirm {label}; reload is pending")
         time.sleep(min(_POLL_SECONDS, remaining))
+
+
+def _write_and_reload(marker, runtime, overrides, locations, changes):
+    contents = _updated_contents(overrides, locations, changes)
+    with ExitStack() as staged:
+        new_marker = staged.enter_context(_stage(marker, marker.contents.replace(b"False", b"True")))
+        new_settings = None
+        rollback = None
+        if changes:
+            new_settings = staged.enter_context(_stage(overrides, contents))
+            rollback = staged.enter_context(_stage(overrides, overrides.contents))
+            _ensure_new_import_timestamp(new_settings, overrides)
+        if not all(file.unchanged() for file in (marker, runtime, overrides)):
+            raise ModeError("Controller settings changed concurrently; retry the request")
+        if new_settings is not None:
+            written = _read(new_settings)
+            new_settings.replace(overrides.path)
+        try:
+            if new_settings is not None:
+                _sync_parent(overrides.path)
+            # The vendor may already have raised a reload flag for its own update.
+            if marker.unchanged():
+                new_marker.replace(marker.path)
+        except (ModeError, OSError):
+            if (rollback is not None and marker.unchanged()
+                    and _matches(written, _read(overrides.path))):
+                _replace(rollback, overrides.path)
+            raise
+        _sync_parent(marker.path)
 
 
 def set_mode(home: Path, mode: str, *, wait_seconds=45.0) -> str:
@@ -275,35 +323,71 @@ def set_mode(home: Path, mode: str, *, wait_seconds=45.0) -> str:
             if not changes and all(effective[key] == value for key, value in desired.items()):
                 return mode
 
-            contents = _updated_contents(overrides, locations, changes)
-            with ExitStack() as staged:
-                new_marker = staged.enter_context(_stage(marker, marker.contents.replace(b"False", b"True")))
-                new_settings = None
-                rollback = None
-                if changes:
-                    new_settings = staged.enter_context(_stage(overrides, contents))
-                    rollback = staged.enter_context(_stage(overrides, overrides.contents))
-                    _ensure_new_import_timestamp(new_settings, overrides)
-                if not all(file.unchanged() for file in (marker, runtime, overrides)):
-                    raise ModeError("Controller settings changed concurrently; retry the mode request")
-                if new_settings is not None:
-                    written = _read(new_settings)
-                    new_settings.replace(overrides.path)
-                try:
-                    if new_settings is not None:
-                        _sync_parent(overrides.path)
-                    # The vendor may already have raised a reload flag for its own update.
-                    if marker.unchanged():
-                        new_marker.replace(marker.path)
-                except (ModeError, OSError):
-                    if (rollback is not None and marker.unchanged()
-                            and _matches(written, _read(overrides.path))):
-                        _replace(rollback, overrides.path)
-                    raise
-                _sync_parent(marker.path)
+            _write_and_reload(marker, runtime, overrides, locations, changes)
             expected = {_SEASON: effective[_SEASON], **desired}
             if mode == "Cool":
                 expected[_COOLING] = True
-            return _wait_for_readback(home, mode, expected, wait_seconds)
+            _wait_for_readback(home, mode, expected, wait_seconds)
+            return mode
+    except OSError as error:
+        raise ModeError(f"Could not update controller settings: {error.strerror or error.__class__.__name__}") from error
+
+
+def _heating_temperature(values):
+    if not _HEATING_FIELDS.keys() <= values.keys():
+        raise ModeError("Heating target settings are missing from runtime_settings.py")
+    if values[_SEASON] != _SEASONS["Heat"] or values[_OFF]:
+        raise ModeError("Heating target control requires Heat mode")
+    for name in (_WARM_SUPPLY, _COLD_SUPPLY, _WARM_OUTDOOR, _COLD_OUTDOOR, _DHW_CORRECTION, _SUPPLY_CAP):
+        if type(values[name]) is float and not math.isfinite(values[name]):
+            raise ModeError(f"Controller reported an invalid value for {name}")
+    if values[_WARM_OUTDOOR] <= values[_COLD_OUTDOOR]:
+        raise ModeError("The controller's outdoor curve endpoints are unordered")
+    if values[_SMART] or values[_DHW_CORRECTION] != 0:
+        raise ModeError("Heating target control requires both heating corrections to be inactive")
+    configured_target = values[_WARM_SUPPLY]
+    if configured_target != values[_COLD_SUPPLY] or configured_target != int(configured_target):
+        raise ModeError("Heating target control requires equal, whole-degree supply curve endpoints")
+    maximum = min(MAX_HEATING_TEMPERATURE, math.floor(values[_SUPPLY_CAP]))
+    if not MIN_HEATING_TEMPERATURE <= configured_target <= maximum:
+        raise ModeError("The active heating target is outside the permitted range")
+    return {
+        "schema": 1, "temperature": int(configured_target),
+        "minimum": MIN_HEATING_TEMPERATURE, "maximum": maximum,
+    }
+
+
+def read_heating_temperature(home: Path) -> dict:
+    """Return the flat heating target and its permitted range from effective settings."""
+    _, _, effective = _runtime(home, _HEATING_FIELDS)
+    return _heating_temperature(effective)
+
+
+def set_heating_temperature(home: Path, temperature: int, *, wait_seconds=45.0) -> dict:
+    """Change both supply curve endpoints together and read back effective settings."""
+    if (type(temperature) is not int
+            or not MIN_HEATING_TEMPERATURE <= temperature <= MAX_HEATING_TEMPERATURE):
+        raise ValueError("Heating target must be an integer from 20 to 30 °C")
+    if not math.isfinite(wait_seconds) or wait_seconds < 0:
+        raise ValueError("wait_seconds must be finite and nonnegative")
+    try:
+        with _mode_lock(home):
+            marker, runtime, effective = _runtime(home, _HEATING_FIELDS)
+            active = _heating_temperature(effective)
+            if temperature > active["maximum"]:
+                raise ModeError("Heating target exceeds the controller's configured supply limit")
+            overrides = _read(home / "Monobloc" / "system_settings.py")
+            saved, locations = _settings(overrides, _HEATING_FIELDS)
+            for name, value in saved.items():
+                if effective[name] != value:
+                    raise ModeError(f"An unapplied change to {name} conflicts with this heating target request")
+            if temperature == active["temperature"]:
+                return active
+            desired = {_WARM_SUPPLY: temperature, _COLD_SUPPLY: temperature}
+            _write_and_reload(marker, runtime, overrides, locations, desired)
+            confirmed = _wait_for_readback(
+                home, "the heating target", {**effective, **desired}, wait_seconds, _HEATING_FIELDS
+            )
+            return _heating_temperature(confirmed)
     except OSError as error:
         raise ModeError(f"Could not update controller settings: {error.strerror or error.__class__.__name__}") from error

@@ -34,8 +34,9 @@ _USERNAME = re.compile(r"[A-Za-z_][A-Za-z0-9_.-]{0,31}")
 _MAC = re.compile(r"(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}")
 _TOKEN = re.compile(r"[0-9a-f]{32}")
 _PSK = re.compile(r"[0-9a-fA-F]{64}")
-_WIFI_WRITES = ("wifi-stage", "wifi-confirm", "wifi-cancel")
-_COMMANDS = ("status", "telemetry", "network", "wifi-scan", *MODES, *_WIFI_WRITES)
+_HEATING_WRITE = "set-heating-temperature"
+_STDIN_COMMANDS = ("wifi-stage", "wifi-confirm", "wifi-cancel", _HEATING_WRITE)
+_COMMANDS = ("status", "telemetry", "network", "wifi-scan", "heating-temperature", *MODES, *_STDIN_COMMANDS)
 CONF_HOST_KEY_ALIAS = "host_key_alias"
 
 
@@ -70,6 +71,15 @@ class NetworkStatus:
     mac: str | None
     signal_dbm: int | None
     wifi_available: bool
+
+
+@dataclass(frozen=True)
+class HeatingTemperature:
+    """Effective fixed heating-water setting and the Pi's permitted range."""
+
+    temperature: int
+    minimum: int
+    maximum: int
 
 
 @dataclass(frozen=True)
@@ -179,6 +189,17 @@ def _json_object(output: bytes, kind: str) -> dict:
     return document
 
 
+def parse_heating_temperature(output: bytes) -> HeatingTemperature:
+    """Validate the confirmed range and setpoint reported by the Pi."""
+    data = _json_object(output, "heating temperature")
+    temperature, minimum, maximum = (data.get(key) for key in ("temperature", "minimum", "maximum"))
+    if any(type(value) is not int for value in (temperature, minimum, maximum)) or not (
+        0 <= minimum <= temperature <= maximum <= 100
+    ):
+        raise ResponseError("Invalid heating temperature setting")
+    return HeatingTemperature(temperature, minimum, maximum)
+
+
 def _finite(value: object) -> bool:
     if type(value) not in (int, float):
         return False
@@ -255,7 +276,7 @@ class Client:
         return replace(self, host=host, host_key_alias=alias)
 
     def _argv(self, command: str, *, has_input: bool = False) -> tuple[str, ...]:
-        if command not in _COMMANDS or (command in _WIFI_WRITES) != has_input:
+        if command not in _COMMANDS or (command in _STDIN_COMMANDS) != has_input:
             raise ValueError("Unsupported controller command")
         alias = ("-o", f"HostKeyAlias={self.host_key_alias}") if self.host_key_alias else ()
         return (
@@ -272,7 +293,7 @@ class Client:
         if input is not None and len(input) > MAX_INPUT:
             raise ValueError("Controller request exceeds maximum size")
         timeout = READ_TIMEOUT
-        if command in MODES:
+        if command in MODES or command == _HEATING_WRITE:
             timeout = MODE_TIMEOUT
         elif command == "wifi-scan":
             timeout = WIFI_SCAN_TIMEOUT
@@ -331,6 +352,20 @@ class Client:
     async def async_telemetry(self) -> dict[str, Sample]:
         """Read measurements without initiating new Modbus traffic."""
         return parse_telemetry(await self._run("telemetry"), time.time())
+
+    async def async_heating_temperature(self) -> HeatingTemperature:
+        """Read the effective fixed heating-water setting."""
+        return parse_heating_temperature(await self._run("heating-temperature"))
+
+    async def async_set_heating_temperature(self, temperature: int) -> HeatingTemperature:
+        """Send the integer once and require a matching controller readback."""
+        if type(temperature) is not int:
+            raise ValueError("Heating temperature must be an integer")
+        output = await self._run(_HEATING_WRITE, input=json.dumps({"temperature": temperature}).encode())
+        result = parse_heating_temperature(output)
+        if result.temperature != temperature:
+            raise ResponseError("Controller did not confirm the requested heating temperature")
+        return result
 
     async def async_network(self) -> NetworkStatus:
         """Read network diagnostics from the original controller."""
